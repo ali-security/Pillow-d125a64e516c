@@ -3,14 +3,6 @@ name: Test Valgrind
 # like the docker tests, but running valgrind only on *.c/*.h changes.
 
 on:
-  push:
-    paths:
-      - "**.c"
-      - "**.h"
-  pull_request:
-    paths:
-      - "**.c"
-      - "**.h"
   workflow_dispatch:
 
 permissions:

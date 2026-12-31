@@ -1,14 +1,6 @@
 name: CIFuzz
 
 on:
-  push:
-    paths:
-      - "**.c"
-      - "**.h"
-  pull_request:
-    paths:
-      - "**.c"
-      - "**.h"
   workflow_dispatch:
 
 permissions:

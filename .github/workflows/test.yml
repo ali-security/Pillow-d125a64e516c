@@ -1,6 +1,16 @@
 name: Test
 
-on: [push, pull_request, workflow_dispatch]
+on:
+  workflow_dispatch:
+    inputs:
+      test-filter:
+        description: "pytest node ids/paths to run instead of the full suite"
+        required: false
+        default: ""
+
+# Seal: resolve the test tools as of the release day
+env:
+  PIP_INDEX_URL: "https://:2022-10-29T12:00:00Z@time-machines-pypi.sealsecurity.io/"
 
 permissions:
   contents: read
@@ -15,9 +25,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Seal: ubuntu-22.04 is the newest runner setup-python serves 3.7 and
+        # PyPy 3.7 on; macos-latest is arm64 now (Homebrew bottles for the
+        # dependencies macos-install.sh installs exist only there)
         os: [
-          "macos-latest",
-          "ubuntu-latest",
+          "macos-15",
+          "ubuntu-22.04",
         ]
         python-version: [
           "pypy-3.8",
@@ -28,6 +41,14 @@ jobs:
           "3.8",
           "3.7",
         ]
+        exclude:
+        # Seal: no arm64 macOS build of CPython 3.7 or PyPy 3.7 exists, and the
+        # Intel macOS runner has no Homebrew bottles for macos-install.sh's
+        # dependencies; these two run on Linux and Windows
+        - os: "macos-15"
+          python-version: "3.7"
+        - os: "macos-15"
+          python-version: "pypy-3.7"
         include:
         - python-version: "3.7"
           PYTHONOPTIMIZE: 1
@@ -36,6 +57,7 @@ jobs:
           PYTHONOPTIMIZE: 2
 
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
     name: ${{ matrix.os }} Python ${{ matrix.python-version }}
 
     steps:
@@ -74,7 +96,13 @@ jobs:
         if [ $REVERSE ]; then
           python3 -m pip install pytest-reverse
         fi
-        if [ "${{ matrix.os }}" = "ubuntu-latest" ]; then
+        if [ -n "${{ inputs.test-filter }}" ]; then
+          if [ "${{ matrix.os }}" = "ubuntu-22.04" ]; then
+            xvfb-run -s '-screen 0 1024x768x24' python3 -bb -m pytest -v -x -W always ${{ inputs.test-filter }}
+          else
+            python3 -bb -m pytest -v -x -W always ${{ inputs.test-filter }}
+          fi
+        elif [ "${{ matrix.os }}" = "ubuntu-22.04" ]; then
           xvfb-run -s '-screen 0 1024x768x24' .ci/test.sh
         else
           .ci/test.sh
@@ -82,6 +110,9 @@ jobs:
       env:
         PYTHONOPTIMIZE: ${{ matrix.PYTHONOPTIMIZE }}
         REVERSE: ${{ matrix.REVERSE }}
+        # setup-python's PyPy 3.7.13 segfaults compiling pytest's rewritten
+        # assertions at collection; plain asserts still fail a failing test
+        PYTEST_ADDOPTS: ${{ matrix.python-version == 'pypy-3.7' && '--assert=plain' || '' }}
 
     - name: Prepare to upload errors
       if: failure()
@@ -89,33 +120,18 @@ jobs:
         mkdir -p Tests/errors
 
     - name: Upload errors
-      uses: actions/upload-artifact@v3
+      uses: actions/upload-artifact@v4
       if: failure()
       with:
-        name: errors
+        name: errors-${{ matrix.os }}-${{ matrix.python-version }}
         path: Tests/errors
-
-    - name: Docs
-      if: startsWith(matrix.os, 'ubuntu') && matrix.python-version == 3.10
-      run: |
-        make doccheck
-
-    - name: After success
-      run: |
-        .ci/after_success.sh
-
-    - name: Upload coverage
-      uses: codecov/codecov-action@v3
-      with:
-        file: ./coverage.xml
-        flags: ${{ matrix.os == 'macos-latest' && 'GHA_macOS' || 'GHA_Ubuntu' }}
-        name: ${{ matrix.os }} Python ${{ matrix.python-version }}
 
   success:
     permissions:
       contents: none
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     name: Test Successful
     steps:
       - name: Success

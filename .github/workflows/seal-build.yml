@@ -1,0 +1,227 @@
+name: Seal build wheels and sdist
+
+# Pillow 9.3.0 released its Linux and macOS wheels from python-pillow/pillow-wheels
+# (multibuild: GitHub Actions for x86_64/i686/musllinux/macOS, Travis for aarch64),
+# its Windows wheels from test-windows.yml, and its sdist with `make sdist`.
+# This workflow replays pillow-wheels@9.3.0 (its config.sh and .github/workflows
+# build steps, multibuild d4b02ce) against this tree, on the fork's runners.
+# Tests run in test.yml and test-windows.yml.
+
+on:
+  workflow_dispatch: {}
+
+env:
+  REPO_DIR: Pillow
+  BUILD_COMMIT: HEAD
+  # release-era build tools: the public Linux/macOS wheels say
+  # "Generator: bdist_wheel (0.37.1)"; setuptools < 70.1 so wheel's own
+  # bdist_wheel is the one that runs
+  BUILD_DEPENDS: "wheel==0.37.1 setuptools==65.5.0"
+  PIP_INDEX_URL: "https://:2022-10-29T12:00:00Z@time-machines-pypi.sealsecurity.io/"
+
+jobs:
+  linux:
+    name: linux ${{ matrix.python }} ${{ matrix.mb-ml-libc }}${{ matrix.mb-ml-ver }} ${{ matrix.platform }}
+    runs-on: ${{ matrix.platform == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        # pillow-wheels@9.3.0 wheels-linux.yml matrix
+        python: [ "pypy3.7-7.3.9", "pypy3.8-7.3.9", "3.7", "3.8", "3.9", "3.10", "3.11" ]
+        platform: [ "i686", "x86_64" ]
+        mb-ml-libc: [ "manylinux" ]
+        mb-ml-ver: [ 2014, "_2_28" ]
+        exclude:
+          - platform: "i686"
+            mb-ml-ver: "_2_28"
+        include:
+          - { python: "3.8", platform: "x86_64", mb-ml-libc: "musllinux", mb-ml-ver: "_1_1" }
+          - { python: "3.9", platform: "x86_64", mb-ml-libc: "musllinux", mb-ml-ver: "_1_1" }
+          - { python: "3.10", platform: "x86_64", mb-ml-libc: "musllinux", mb-ml-ver: "_1_1" }
+          - { python: "3.11", platform: "x86_64", mb-ml-libc: "musllinux", mb-ml-ver: "_1_1" }
+          # pillow-wheels@9.3.0 .travis.yml aarch64 jobs, on a native arm64 runner
+          - { python: "3.7", platform: "aarch64", mb-ml-libc: "manylinux", mb-ml-ver: 2014 }
+          - { python: "3.7", platform: "aarch64", mb-ml-libc: "manylinux", mb-ml-ver: "_2_28" }
+          - { python: "3.8", platform: "aarch64", mb-ml-libc: "manylinux", mb-ml-ver: 2014 }
+          - { python: "3.8", platform: "aarch64", mb-ml-libc: "manylinux", mb-ml-ver: "_2_28" }
+          - { python: "3.9", platform: "aarch64", mb-ml-libc: "manylinux", mb-ml-ver: 2014 }
+          - { python: "3.9", platform: "aarch64", mb-ml-libc: "manylinux", mb-ml-ver: "_2_28" }
+          - { python: "3.10", platform: "aarch64", mb-ml-libc: "manylinux", mb-ml-ver: 2014 }
+          - { python: "3.10", platform: "aarch64", mb-ml-libc: "manylinux", mb-ml-ver: "_2_28" }
+          - { python: "3.11", platform: "aarch64", mb-ml-libc: "manylinux", mb-ml-ver: 2014 }
+          - { python: "3.11", platform: "aarch64", mb-ml-libc: "manylinux", mb-ml-ver: "_2_28" }
+    env:
+      PLAT: ${{ matrix.platform }}
+      MB_PYTHON_VERSION: ${{ matrix.python }}
+      MB_ML_LIBC: ${{ matrix.mb-ml-libc }}
+      MB_ML_VER: ${{ matrix.mb-ml-ver }}
+      # the image tag current when the release wheels were built (2022-10-29);
+      # the vendored libraries are compiled in it, and auditwheel names each
+      # vendored copy after a hash of its bytes
+      DOCKER_IMAGE: quay.io/pypa/${{ matrix.mb-ml-libc }}${{ matrix.mb-ml-ver }}_${{ matrix.platform }}:2022-10-25-fbea779
+    steps:
+      - name: Assemble pillow-wheels@9.3.0 tree
+        run: |
+          git clone --depth 1 --branch 9.3.0 https://github.com/python-pillow/pillow-wheels.git pw
+          git clone https://github.com/multi-build/multibuild.git pw-multibuild
+          git -C pw-multibuild checkout d4b02ce8c707c8a2bcc721e29f2385149f994b1f
+          rm -rf pw/multibuild
+          mv pw-multibuild pw/multibuild
+          # config.sh unpacks pillow-depends "main" as its source archive cache;
+          # main has since dropped the release's archives (lcms2-2.13.1, ...), so
+          # use the commit that was main on the release day
+          sed -i.orig 's|pillow-depends/archive/main.zip|pillow-depends/archive/f4da4a59b0342dd732f67537b97423e4eb0ee91c.zip|; s|^\( *\)untar pillow-depends-main.zip$|\1untar pillow-depends-main.zip \&\& mv pillow-depends-f4da4a59b0342dd732f67537b97423e4eb0ee91c pillow-depends-main|' pw/config.sh
+          diff pw/config.sh.orig pw/config.sh | grep '^>'
+      - uses: actions/checkout@v4
+        with:
+          path: pw/Pillow
+      - name: Add the container environment fixes
+        run: cp pw/Pillow/.github/seal-wheels/env_vars.sh pw/env_vars.sh
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+          cache: pip
+          cache-dependency-path: pw/Pillow/.github/workflows/seal-build.yml
+      - name: Build Wheel
+        working-directory: pw
+        run: |
+          # install virtualenv into setup-python's interpreter before multibuild
+          # puts /usr/local/bin (Homebrew's PEP 668 python3 on macOS) first on PATH
+          python3 -m pip install virtualenv
+          source multibuild/common_utils.sh
+          source multibuild/travis_steps.sh
+          before_install
+          build_wheel
+          ls -l "${GITHUB_WORKSPACE}/pw/wheelhouse/"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-linux-${{ matrix.python }}-${{ matrix.mb-ml-libc }}${{ matrix.mb-ml-ver }}-${{ matrix.platform }}
+          path: pw/wheelhouse/Pillow-*.whl
+          if-no-files-found: error
+
+  macos:
+    name: macos ${{ matrix.python }} ${{ matrix.platform }}
+    # pillow-wheels ran these on macos-latest (Intel macOS 12) and cross-compiled
+    # arm64 there; macos-15-intel is the Intel runner left
+    runs-on: macos-15-intel
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        # pillow-wheels@9.3.0 wheels-macos.yml matrix
+        python: [ "pypy3.7-7.3.9", "pypy3.8-7.3.9", "3.7", "3.8", "3.9", "3.10", "3.11" ]
+        platform: [ "x86_64", "arm64" ]
+        exclude:
+          - python: "3.7"
+            platform: "arm64"
+          - python: "pypy3.7-7.3.9"
+            platform: "arm64"
+          - python: "pypy3.8-7.3.9"
+            platform: "arm64"
+    env:
+      PLAT: ${{ matrix.platform }}
+      MB_PYTHON_VERSION: ${{ matrix.python }}
+      TRAVIS_OS_NAME: "osx"
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_UPGRADE: 1
+      HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
+      # openjpeg/brotli declare cmake_minimum_required < 3.5, which the runner's
+      # CMake 4 refuses without a policy floor
+      CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+    steps:
+      - name: Assemble pillow-wheels@9.3.0 tree
+        run: |
+          git clone --depth 1 --branch 9.3.0 https://github.com/python-pillow/pillow-wheels.git pw
+          git clone https://github.com/multi-build/multibuild.git pw-multibuild
+          git -C pw-multibuild checkout d4b02ce8c707c8a2bcc721e29f2385149f994b1f
+          rm -rf pw/multibuild
+          mv pw-multibuild pw/multibuild
+          # config.sh unpacks pillow-depends "main" as its source archive cache;
+          # main has since dropped the release's archives (lcms2-2.13.1, ...), so
+          # use the commit that was main on the release day
+          sed -i.orig 's|pillow-depends/archive/main.zip|pillow-depends/archive/f4da4a59b0342dd732f67537b97423e4eb0ee91c.zip|; s|^\( *\)untar pillow-depends-main.zip$|\1untar pillow-depends-main.zip \&\& mv pillow-depends-f4da4a59b0342dd732f67537b97423e4eb0ee91c pillow-depends-main|' pw/config.sh
+          diff pw/config.sh.orig pw/config.sh | grep '^>'
+      - uses: actions/checkout@v4
+        with:
+          path: pw/Pillow
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+          cache: pip
+          cache-dependency-path: pw/Pillow/.github/workflows/seal-build.yml
+      - name: Build Wheel
+        working-directory: pw
+        run: |
+          # pillow-wheels@9.3.0 .github/workflows/build.sh, macOS part (the wheel
+          # tests it then ran need Homebrew's openblas/fribidi, which have no
+          # bottles for Intel macOS any more; test.yml runs the suite on macOS).
+          # Remove each formula on its own: one missing name aborts a joint
+          # `brew remove`. libdeflate is new on the image and libtiff would link it.
+          # little-cms2 is the Homebrew formula of lcms2: its x86_64 dylib in
+          # /usr/local/lib would shadow the cross-built arm64 liblcms2.
+          for formula in webp zstd xz libtiff libxcb curl php lcms2 little-cms2 xmlto ghostscript libdeflate; do
+            if brew list --formula "$formula" > /dev/null 2>&1; then
+              brew remove --ignore-dependencies "$formula"
+            fi
+          done
+          if [[ "$PLAT" == "arm64" ]]; then
+            export MACOSX_DEPLOYMENT_TARGET="11.0"
+          else
+            export MACOSX_DEPLOYMENT_TARGET="10.10"
+          fi
+          if [[ "$MB_PYTHON_VERSION" == pypy3* ]]; then
+            MB_PYTHON_OSX_VER="10.9"
+          fi
+          # Current macOS SDKs define TARGET_OS_MAC, so libpng 1.6.38's pngpriv.h
+          # includes the classic-Mac <fp.h> (give it one that is <math.h>), and
+          # zlib 1.2.13's zutil.h redefines fdopen() (predefine it).
+          mkdir -p "$GITHUB_WORKSPACE/seal-fp-shim"
+          echo '#include <math.h>' > "$GITHUB_WORKSPACE/seal-fp-shim/fp.h"
+          export CFLAGS="-arch $PLAT -I$GITHUB_WORKSPACE/seal-fp-shim -Dfdopen=fdopen"
+          # harfbuzz 5.3.1's hb.hh promotes -Wcast-function-type to an error via
+          # pragmas, which current clang trips in hb-ft.cc
+          export CXXFLAGS="-arch $PLAT -DHB_NO_PRAGMA_GCC_DIAGNOSTIC_ERROR"
+          # install virtualenv into setup-python's interpreter before multibuild
+          # puts /usr/local/bin (Homebrew's PEP 668 python3 on macOS) first on PATH
+          python3 -m pip install virtualenv
+          source multibuild/common_utils.sh
+          source multibuild/travis_steps.sh
+          before_install
+          if [[ "$PLAT" == "arm64" ]]; then
+            # current Xcode's libtool links C++ libraries (libtiff's libtiffxx)
+            # for the host arch unless the compiler driver itself carries -arch
+            export CC="clang -arch arm64" CXX="clang++ -arch arm64"
+            # current ld warns "duplicate -rpath" on every arm64 link, so lcms2's
+            # AX_GCC_FUNC_ATTRIBUTE(visibility) check (fails on any stderr)
+            # misses; -fvisibility=hidden then hides every liblcms2 export
+            export ax_cv_have_func_attribute_visibility=yes
+          fi
+          clean_code
+          build_wheel
+          ls -l "${GITHUB_WORKSPACE}/pw/wheelhouse/"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-macos-${{ matrix.python }}-${{ matrix.platform }}
+          path: pw/wheelhouse/Pillow-*.whl
+          if-no-files-found: error
+
+  sdist:
+    name: sdist
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+          cache: pip
+          cache-dependency-path: .github/workflows/seal-build.yml
+      - name: Build sdist
+        # RELEASING.md: `make sdist`
+        run: make sdist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdist
+          path: dist/Pillow-*.tar.gz
+          if-no-files-found: error

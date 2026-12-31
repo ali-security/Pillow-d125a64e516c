@@ -87,6 +87,13 @@ def cmd_msbuild(
             f"/p:Platform={platform}",
             "/m",
         ]
+        # Seal: SEAL_MSBUILD_TOOLSET pins the MSBuild platform toolset to match
+        # SEAL_VCVARS_VER (the projects otherwise take VS2022's default, v143)
+        + (
+            [f"/p:PlatformToolset={os.environ['SEAL_MSBUILD_TOOLSET']}"]
+            if os.environ.get("SEAL_MSBUILD_TOOLSET")
+            else []
+        )
     )
 
 
@@ -443,7 +450,11 @@ def find_msvs():
     if not os.path.isfile(vcvarsall):
         print("Visual Studio vcvarsall not found")
         return None
-    vs["header"].append(f'call "{vcvarsall}" {{vcvars_arch}}')
+    # Seal: SEAL_VCVARS_VER selects an installed MSVC toolset (vcvarsall
+    # -vcvars_ver); unset keeps the default
+    vcvars_ver = os.environ.get("SEAL_VCVARS_VER")
+    vcvars_opt = f" -vcvars_ver={vcvars_ver}" if vcvars_ver else ""
+    vs["header"].append(f'call "{vcvarsall}" {{vcvars_arch}}{vcvars_opt}')
 
     return vs
 

@@ -25,7 +25,13 @@ if [[ $(uname) != CYGWIN* ]]; then
                              cmake meson imagemagick libharfbuzz-dev libfribidi-dev
 fi
 
-python3 -m pip install --upgrade pip
+# Seal: setup-python's bundled pip (26.x) dropped `pip install --global-option`,
+# which the Makefile's install-coverage uses; use the release-day pip
+python3 -m pip install pip==22.3
+# The runner's preinstalled setuptools (79.x) calls packaging's
+# canonicalize_version(strip_trailing_zero=...), which the release-day
+# packaging lacks; use the release-day setuptools
+python3 -m pip install setuptools==65.5.0
 python3 -m pip install --upgrade wheel
 PYTHONOPTIMIZE=0 python3 -m pip install cffi
 python3 -m pip install coverage

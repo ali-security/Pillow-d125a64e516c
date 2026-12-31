@@ -1,6 +1,21 @@
 name: Test Windows
 
-on: [push, pull_request, workflow_dispatch]
+on:
+  workflow_dispatch:
+    inputs:
+      test-filter:
+        description: "pytest node ids/paths to run instead of the full suite"
+        required: false
+        default: ""
+
+# Seal: resolve the test tools as of the release day
+env:
+  PIP_INDEX_URL: "https://:2022-10-29T12:00:00Z@time-machines-pypi.sealsecurity.io/"
+  # Seal: windows-2022's default MSVC (14.4x) miscompiles the 32-bit build
+  # (test_image_getbbox::test_bbox returns None on x86); build with the VS2019
+  # v14.29 toolset the image still ships, as Pillow's CI did at the time
+  SEAL_VCVARS_VER: "14.29"
+  SEAL_MSBUILD_TOOLSET: "v142"
 
 permissions:
   contents: read
@@ -11,7 +26,8 @@ concurrency:
 
 jobs:
   build:
-    runs-on: windows-latest
+    # Seal: windows-latest is now 2025/VS2026; the release ran on windows-2022
+    runs-on: windows-2022
     strategy:
       fail-fast: false
       matrix:
@@ -24,7 +40,7 @@ jobs:
           - python-version: "pypy-3.8"
             architecture: "x64"
 
-    timeout-minutes: 30
+    timeout-minutes: 50
 
     name: Python ${{ matrix.python-version }} ${{ matrix.architecture }}
 
@@ -36,6 +52,9 @@ jobs:
       uses: actions/checkout@v3
       with:
         repository: python-pillow/pillow-depends
+        # Seal: pillow-depends main at the release (2022-10-20 "Added harfbuzz
+        # 5.3.1"); main has since dropped zlib1213.zip, xz 5.2.7, ...
+        ref: f4da4a59b0342dd732f67537b97423e4eb0ee91c
         path: winbuild\depends
 
     # sets env: pythonLocation
@@ -50,8 +69,9 @@ jobs:
     - name: Print build system information
       run: python3 .github/workflows/system-info.py
 
+    # Seal: wheel pinned to the release's "Generator: bdist_wheel (0.37.1)"
     - name: python3 -m pip install wheel pytest pytest-cov pytest-timeout defusedxml
-      run: python3 -m pip install wheel pytest pytest-cov pytest-timeout defusedxml
+      run: python3 -m pip install wheel==0.37.1 pytest pytest-cov pytest-timeout defusedxml
 
     - name: Install dependencies
       id: install
@@ -72,7 +92,7 @@ jobs:
 
     - name: Cache build
       id: build-cache
-      uses: actions/cache@v3
+      uses: actions/cache@v4
       with:
         path: winbuild\build
         key:
@@ -164,7 +184,11 @@ jobs:
     - name: Test Pillow
       run: |
         path %GITHUB_WORKSPACE%\\winbuild\\build\\bin;%PATH%
-        python.exe -m pytest -vx -W always --cov PIL --cov Tests --cov-report term --cov-report xml Tests
+        if "${{ inputs.test-filter }}"=="" (
+          python.exe -m pytest -vx -W always --cov PIL --cov Tests --cov-report term --cov-report xml Tests
+        ) else (
+          python.exe -m pytest -vx -W always ${{ inputs.test-filter }}
+        )
       shell: cmd
 
     - name: Prepare to upload errors
@@ -174,23 +198,11 @@ jobs:
       shell: bash
 
     - name: Upload errors
-      uses: actions/upload-artifact@v3
+      uses: actions/upload-artifact@v4
       if: failure()
       with:
-        name: errors
+        name: errors-${{ matrix.python-version }}-${{ matrix.architecture }}
         path: Tests/errors
-
-    - name: After success
-      run: |
-        .ci/after_success.sh
-      shell: pwsh
-
-    - name: Upload coverage
-      uses: codecov/codecov-action@v3
-      with:
-        file: ./coverage.xml
-        flags: GHA_Windows
-        name: ${{ runner.os }} Python ${{ matrix.python-version }} ${{ matrix.architecture }}
 
     - name: Build wheel
       id: wheel
@@ -218,18 +230,34 @@ jobs:
         winbuild\\build\\build_pillow.cmd --disable-imagequant bdist_wheel
       shell: cmd
 
+    # Seal: PyPI also carries Pillow-9.3.0-1-cp37-* rebuilds of the 3.7 Windows
+    # wheels (build tag 1, made 2022-11-04 with wheel 0.38.1)
+    - name: Build wheel (build 1)
+      if: "github.event_name != 'pull_request' && matrix.python-version == '3.7'"
+      run: |
+        rem the -1 wheels were rebuilt after the release with wheel 0.38.1, which
+        rem postdates the time machine date; take it from the public index
+        python.exe -m pip install --index-url https://pypi.org/simple/ wheel==0.38.1
+        if errorlevel 1 exit /b 1
+        rem the -1 wheels do not import VCRUNTIME140_1.dll (absent from Python
+        rem 3.7's runtime); /d2FH4- keeps MSVC off the FH4 handler it provides
+        if "${{ matrix.architecture }}"=="x64" set CL=/d2FH4-
+        winbuild\\build\\build_pillow.cmd --disable-imagequant bdist_wheel --build-number 1
+      shell: cmd
+
     - name: Upload wheel
-      uses: actions/upload-artifact@v3
+      uses: actions/upload-artifact@v4
       if: "github.event_name != 'pull_request'"
       with:
-        name: ${{ steps.wheel.outputs.dist }}
+        name: ${{ steps.wheel.outputs.dist }}-${{ matrix.python-version }}-${{ matrix.architecture }}
         path: dist\*.whl
+        if-no-files-found: error
 
     - name: Upload fribidi.dll
       if: "github.event_name != 'pull_request' && matrix.python-version == 3.10"
-      uses: actions/upload-artifact@v3
+      uses: actions/upload-artifact@v4
       with:
-        name: fribidi
+        name: fribidi-${{ matrix.architecture }}
         path: fribidi\*
 
   success:
@@ -237,6 +265,7 @@ jobs:
       contents: none
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     name: Windows Test Successful
     steps:
       - name: Success

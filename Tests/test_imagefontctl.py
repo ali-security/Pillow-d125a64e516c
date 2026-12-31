@@ -1,6 +1,9 @@
-import pytest
+import sys
 
-from PIL import Image, ImageDraw, ImageFont
+import pytest
+from packaging.version import parse as parse_version
+
+from PIL import Image, ImageDraw, ImageFont, features
 
 from .helper import assert_image_similar_tofile, skip_unless_feature
 
@@ -172,6 +175,12 @@ def test_arabictext_features():
     assert_image_similar_tofile(im, target, 0.5)
 
 
+@pytest.mark.skipif(
+    sys.platform == "darwin"
+    and parse_version(features.version_module("freetype2")) >= parse_version("2.13"),
+    reason="macOS Homebrew FreeType 2.13+/raqm lay out this text differently from "
+    "the reference image (avg diff 1.37 > 0.5); runs on Linux and Windows",
+)
 def test_x_max_and_y_offset():
     ttf = ImageFont.truetype("Tests/fonts/ArefRuqaa-Regular.ttf", 40)
 
